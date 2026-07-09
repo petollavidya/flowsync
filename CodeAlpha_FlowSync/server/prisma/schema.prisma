@@ -1,0 +1,284 @@
+// FlowSync - Prisma Schema
+// PostgreSQL database schema for the Project Management Tool
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============== ENUMS ==============
+
+enum Role {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+}
+
+enum NotificationType {
+  TASK_ASSIGNED
+  COMMENT_ADDED
+  MENTION
+  DUE_DATE_REMINDER
+  STATUS_CHANGE
+  AI_SUGGESTION
+}
+
+enum ActivityAction {
+  CREATED
+  UPDATED
+  MOVED
+  ASSIGNED
+  COMMENTED
+  COMPLETED
+  DELETED
+}
+
+// ============== MODELS ==============
+
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  password  String
+  avatarUrl String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  memberships      WorkspaceMember[]
+  assignedTasks    TaskAssignee[]
+  comments         Comment[]
+  activities       ActivityLog[]
+  notifications    Notification[]
+  createdProjects  Project[]        @relation("ProjectCreator")
+  createdTasks     Task[]           @relation("TaskCreator")
+
+  @@map("users")
+}
+
+model Workspace {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  members  WorkspaceMember[]
+  projects Project[]
+
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String   @id @default(uuid())
+  role        Role     @default(MEMBER)
+  joinedAt    DateTime @default(now())
+
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@map("workspace_members")
+}
+
+model Project {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  color       String   @default("#6366f1")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  creatorId   String
+  creator     User      @relation("ProjectCreator", fields: [creatorId], references: [id])
+
+  boards      Board[]
+
+  @@map("projects")
+}
+
+model Board {
+  id        String   @id @default(uuid())
+  name      String
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  lists     TaskList[]
+
+  @@map("boards")
+}
+
+model TaskList {
+  id        String   @id @default(uuid())
+  name      String
+  position  Int      @default(0)
+  color     String?  @default("#64748b")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  boardId   String
+  board     Board   @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  tasks     Task[]
+
+  @@map("task_lists")
+}
+
+model Task {
+  id            String       @id @default(uuid())
+  title         String
+  description   String?
+  status        TaskStatus   @default(TODO)
+  priority      TaskPriority @default(MEDIUM)
+  position      Int          @default(0)
+
+  // AI / planning fields
+  estimatedHours Float?
+  aiScore        Float?       // AI-computed priority score
+  aiReasoning    String?      // Human-readable explanation of AI score
+
+  startDate     DateTime?
+  dueDate       DateTime?
+  completedAt   DateTime?
+
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  listId        String
+  list          TaskList @relation(fields: [listId], references: [id], onDelete: Cascade)
+
+  creatorId     String
+  creator       User     @relation("TaskCreator", fields: [creatorId], references: [id])
+
+  assignees     TaskAssignee[]
+  comments      Comment[]
+  activities    ActivityLog[]
+  dependsOn     TaskDependency[] @relation("DependentTask")
+  blocks        TaskDependency[] @relation("BlockingTask")
+  labels        TaskLabel[]
+
+  @@map("tasks")
+}
+
+model TaskAssignee {
+  id     String @id @default(uuid())
+
+  taskId String
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  assignedAt DateTime @default(now())
+
+  @@unique([taskId, userId])
+  @@map("task_assignees")
+}
+
+// Self-relation for dependency graph (used by AI due-date suggester)
+model TaskDependency {
+  id String @id @default(uuid())
+
+  taskId String
+  task   Task @relation("DependentTask", fields: [taskId], references: [id], onDelete: Cascade)
+
+  dependsOnTaskId String
+  dependsOnTask   Task @relation("BlockingTask", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, dependsOnTaskId])
+  @@map("task_dependencies")
+}
+
+model Label {
+  id    String @id @default(uuid())
+  name  String
+  color String @default("#94a3b8")
+
+  tasks TaskLabel[]
+
+  @@map("labels")
+}
+
+model TaskLabel {
+  id String @id @default(uuid())
+
+  taskId  String
+  task    Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  labelId String
+  label   Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, labelId])
+  @@map("task_labels")
+}
+
+model Comment {
+  id        String   @id @default(uuid())
+  content   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  taskId    String
+  task      Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  authorId  String
+  author    User   @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@map("comments")
+}
+
+model ActivityLog {
+  id        String         @id @default(uuid())
+  action    ActivityAction
+  details   String?
+  createdAt DateTime       @default(now())
+
+  taskId    String
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  userId    String
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("activity_logs")
+}
+
+model Notification {
+  id        String           @id @default(uuid())
+  type      NotificationType
+  message   String
+  read      Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  userId    String
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
